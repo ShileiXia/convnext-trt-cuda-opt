@@ -1,0 +1,52 @@
+# Model weights, exported graphs, and TensorRT engines
+*.onnx
+*.onnx.data
+*.engine
+*.plan
+*.trt
+*.pth
+*.pt
+*.ckpt
+*.bin
+*.npy
+*.npz
+
+# Profiler captures and databases
+*.nsys-rep
+*.nsys-rep.*
+*.qdrep
+*.sqlite
+*.ncu-rep
+
+# Build outputs
+build/
+build_*/
+cpp/build/
+cpp/build_*/
+exports/
+out/
+dist/
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dll
+*.dylib
+*.exe
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# IDE and OS metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

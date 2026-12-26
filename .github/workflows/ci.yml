@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  cpp-cpu-tests:
+    name: C++17 CPU Reference Build & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake
+
+      - name: Build and run CPU-only unit tests
+        run: bash scripts/run_cpu_ci_test.sh
+
+  python-onnx-check:
+    name: Python ONNX Export & Symmetric INT8 QDQ Verification
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu \
+            torch torchvision numpy onnx onnxruntime
+
+      - name: Export paired ConvNeXt-Tiny ONNX graphs and verify FP32 parity
+        run: |
+          mkdir -p /tmp/ci_exports
+          python python/export_convnext_onnx.py \
+            --arch convnext_tiny \
+            --input-size 224 \
+            --opset 13 \
+            --output-dir /tmp/ci_exports
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          stats = json.loads(Path("/tmp/ci_exports/convnext_tiny_cls_224_export_stats.json").read_text())
+          assert stats["original_onnx"]["transpose_count"] > 0, "Expected Transpose ops in original graph"
+          assert stats["nchw_onnx"]["transpose_count"] == 0, "Expected 0 Transpose ops in NCHW graph"
+          assert stats["pytorch_max_abs_err"] < 1e-4, f"Parity error too high: {stats['pytorch_max_abs_err']}"
+          print("[PASS] Paired ONNX export & parity:", stats["pytorch_max_abs_err"])
+          PY
+
+      - name: Export and verify symmetric INT8 QDQ ONNX graph
+        run: |
+          python python/quantize_qdq_int8.py \
+            --input /tmp/ci_exports/convnext_tiny_cls_b1_224_orig.onnx \
+            --output /tmp/ci_exports/convnext_tiny_cls_b1_224_qdq_int8.onnx \
+            --num-samples 8 \
+            --seed 2026 \
+            --report /tmp/ci_exports/qdq_stats.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          stats = json.loads(Path("/tmp/ci_exports/qdq_stats.json").read_text())
+          assert stats["quantize_linear_count"] > 0
+          assert stats["dequantize_linear_count"] > 0
+          assert stats["all_zero_points_symmetric"] is True
+          print("[PASS] Symmetric INT8 QDQ:", stats)
+          PY
