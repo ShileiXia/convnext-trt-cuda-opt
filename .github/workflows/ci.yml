@@ -52,7 +52,7 @@ jobs:
           python - <<'PY'
           import json
           from pathlib import Path
-          stats = json.loads(Path("/tmp/ci_exports/convnext_tiny_cls_224_export_stats.json").read_text())
+          stats = json.loads(Path("/tmp/ci_exports/convnext_tiny_cls_b1_224_export_stats.json").read_text())
           assert stats["original_onnx"]["transpose_count"] > 0, "Expected Transpose ops in original graph"
           assert stats["nchw_onnx"]["transpose_count"] == 0, "Expected 0 Transpose ops in NCHW graph"
           assert stats["pytorch_max_abs_err"] < 1e-4, f"Parity error too high: {stats['pytorch_max_abs_err']}"
