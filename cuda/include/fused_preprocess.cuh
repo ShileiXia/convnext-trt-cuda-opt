@@ -46,6 +46,17 @@ cudaError_t launch_fused_preprocess_fp16(
     cudaStream_t stream,
     int block_size = 256);
 
+// Single fused kernel: arbitrary uint8 HWC -> bilinear resize + optional RB swap +
+// HWC->NCHW + ImageNet normalize -> FP32 NCHW directly into TensorRT input tensor.
+cudaError_t launch_fused_resize_preprocess_fp32(
+    const uint8_t* src_hwc_dev,
+    int src_width,
+    int src_height,
+    float* dst_nchw_dev,
+    const PreprocessConfig& dst_cfg,
+    cudaStream_t stream,
+    int block_size = 256);
+
 // Multi-step unfused baseline (3 sequential kernels using caller-provided scratch buffers):
 //   1) uint8 HWC -> float HWC (with optional RB swap and /255 scaling)
 //   2) float HWC -> float NCHW transpose

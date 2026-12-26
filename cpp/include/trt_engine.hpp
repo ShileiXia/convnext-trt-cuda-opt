@@ -1,6 +1,8 @@
 #ifndef CONVNEXT_TRT_ENGINE_HPP_
 #define CONVNEXT_TRT_ENGINE_HPP_
 
+#include "cuda_raii.hpp"
+
 #include <NvInfer.h>
 #include <cuda_runtime.h>
 
@@ -8,7 +10,6 @@
 #include <cstdint>
 #include <memory>
 #include <string>
-#include <vector>
 
 namespace convnext_trt {
 
@@ -23,6 +24,14 @@ struct EngineBuildOptions {
     PrecisionMode precision = PrecisionMode::kFP16;
     size_t workspace_bytes = 2ULL * 1024ULL * 1024ULL * 1024ULL;
     bool detailed_profiling = false;
+
+    // Optional Dynamic Batch Optimization Profile (min <= opt <= max).
+    bool dynamic_batch = false;
+    int min_batch = 1;
+    int opt_batch = 8;
+    int max_batch = 32;
+    int spatial_h = 224;
+    int spatial_w = 224;
 };
 
 struct TrtDeleter {
@@ -38,7 +47,7 @@ using TrtUniquePtr = std::unique_ptr<T, TrtDeleter>;
 class TrtEngine {
 public:
     TrtEngine() = default;
-    ~TrtEngine();
+    ~TrtEngine() = default;
 
     TrtEngine(const TrtEngine&) = delete;
     TrtEngine& operator=(const TrtEngine&) = delete;
@@ -55,25 +64,40 @@ public:
     // Deserialize a previously saved TensorRT plan file.
     bool load_engine(const std::string& engine_path, std::string* out_error);
 
-    // Allocate device I/O buffers and bind tensor addresses via setTensorAddress().
-    bool allocate_io_and_bind(std::string* out_error);
+    // Allocate device I/O buffers (sized for max_batch) and bind via setTensorAddress().
+    bool allocate_io_and_bind(int max_batch, std::string* out_error);
+    bool allocate_io_and_bind(std::string* out_error) { return allocate_io_and_bind(0, out_error); }
 
-    // Copy host input buffer asynchronously (fp32) to bound device input buffer.
+    // Set dynamic batch dimension on the default execution context (calls setInputShape).
+    bool set_batch_size(int batch, std::string* out_error);
+
+    // Copy host input buffer asynchronously (fp32, current batch size) to bound device input buffer.
     bool copy_input_async(const float* host_input, cudaStream_t stream, std::string* out_error);
 
     // Enqueue inference via modern TensorRT 10 enqueueV3().
     bool enqueue_eager(cudaStream_t stream, std::string* out_error);
 
-    // Capture a single enqueueV3() launch into a CUDA Graph and instantiate it.
+    // Capture a single enqueueV3() launch into a CUDA Graph (ThreadLocal capture mode).
     bool capture_cuda_graph(cudaStream_t stream, std::string* out_error);
 
     // Replay the captured CUDA Graph on the specified stream.
     bool enqueue_graph(cudaStream_t stream, std::string* out_error);
 
-    // Copy device output asynchronously to host buffer (float32).
+    // Copy device output asynchronously to host buffer (float32, current batch size).
     bool copy_output_async(float* host_output, cudaStream_t stream, std::string* out_error);
 
-    void destroy_cuda_graph() noexcept;
+    void destroy_cuda_graph() noexcept { graph_.reset(); }
+
+    // Create an additional execution context sharing this engine's weights for multi-stream concurrency.
+    TrtUniquePtr<nvinfer1::IExecutionContext> create_execution_context(std::string* out_error) const;
+
+    nvinfer1::ICudaEngine* raw_engine() const noexcept { return engine_.get(); }
+    bool is_dynamic_batch() const noexcept { return is_dynamic_batch_; }
+    int current_batch() const noexcept { return current_batch_; }
+    int spatial_h() const noexcept { return input_h_; }
+    int spatial_w() const noexcept { return input_w_; }
+    int input_c() const noexcept { return input_c_; }
+    size_t output_per_sample() const noexcept { return output_per_sample_; }
 
     size_t engine_size_bytes() const noexcept { return engine_size_bytes_; }
     size_t input_numel() const noexcept { return input_numel_; }
@@ -82,12 +106,11 @@ public:
     size_t output_bytes() const noexcept { return output_bytes_; }
     const std::string& input_name() const noexcept { return input_name_; }
     const std::string& output_name() const noexcept { return output_name_; }
-    void* device_input() const noexcept { return dev_input_; }
-    void* device_output() const noexcept { return dev_output_; }
-    bool has_cuda_graph() const noexcept { return graph_exec_ != nullptr; }
+    void* device_input() const noexcept { return dev_input_.get(); }
+    void* device_output() const noexcept { return dev_output_.get(); }
+    bool has_cuda_graph() const noexcept { return static_cast<bool>(graph_); }
 
 private:
-    void release_device_buffers() noexcept;
     bool inspect_io_tensors(std::string* out_error);
     bool create_context_and_bind(std::string* out_error);
 
@@ -99,17 +122,25 @@ private:
     std::string output_name_;
     nvinfer1::DataType input_dtype_ = nvinfer1::DataType::kFLOAT;
     nvinfer1::DataType output_dtype_ = nvinfer1::DataType::kFLOAT;
+
+    bool is_dynamic_batch_ = false;
+    int current_batch_ = 1;
+    int allocated_max_batch_ = 1;
+    int input_c_ = 3;
+    int input_h_ = 224;
+    int input_w_ = 224;
+    size_t input_per_sample_ = 0;
+    size_t output_per_sample_ = 0;
+
     size_t input_numel_ = 0;
     size_t output_numel_ = 0;
     size_t input_bytes_ = 0;
     size_t output_bytes_ = 0;
     size_t engine_size_bytes_ = 0;
 
-    void* dev_input_ = nullptr;
-    void* dev_output_ = nullptr;
-
-    cudaGraph_t graph_ = nullptr;
-    cudaGraphExec_t graph_exec_ = nullptr;
+    CudaDeviceBuffer<float> dev_input_;
+    CudaDeviceBuffer<float> dev_output_;
+    CudaGraphExec graph_;
 };
 
 }  // namespace convnext_trt

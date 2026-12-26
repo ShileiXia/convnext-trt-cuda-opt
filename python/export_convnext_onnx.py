@@ -182,6 +182,7 @@ def export_onnx(
     dummy_input: torch.Tensor,
     out_path: Path,
     opset: int = 13,
+    dynamic_batch: bool = False,
 ) -> Dict[str, object]:
     """Export a PyTorch module to ONNX and collect operator statistics."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -192,7 +193,12 @@ def export_onnx(
         input_names=["input"],
         output_names=["output"],
     )
-    # Use classic TorchScript exporter on PyTorch 2.6+ for stable static graphs.
+    if dynamic_batch:
+        export_kwargs["dynamic_axes"] = {
+            "input": {0: "batch"},
+            "output": {0: "batch"},
+        }
+    # Use classic TorchScript exporter on PyTorch 2.6+ for stable graphs.
     try:
         torch.onnx.export(model, dummy_input, str(out_path), dynamo=False, **export_kwargs)
     except TypeError:
@@ -201,6 +207,7 @@ def export_onnx(
     stats: Dict[str, object] = {
         "file": out_path.name,
         "size_mb": round(out_path.stat().st_size / (1024 * 1024), 3),
+        "dynamic_batch": dynamic_batch,
     }
     try:
         import onnx
@@ -210,6 +217,10 @@ def export_onnx(
         op_counts: Dict[str, int] = {}
         for node in graph_model.graph.node:
             op_counts[node.op_type] = op_counts.get(node.op_type, 0) + 1
+        in_dim0 = graph_model.graph.input[0].type.tensor_type.shape.dim[0]
+        out_dim0 = graph_model.graph.output[0].type.tensor_type.shape.dim[0]
+        stats["input_batch_dim"] = in_dim0.dim_param if in_dim0.dim_param else in_dim0.dim_value
+        stats["output_batch_dim"] = out_dim0.dim_param if out_dim0.dim_param else out_dim0.dim_value
         stats["total_nodes"] = len(graph_model.graph.node)
         stats["op_counts"] = dict(sorted(op_counts.items()))
         stats["transpose_count"] = op_counts.get("Transpose", 0)
@@ -243,6 +254,11 @@ def parse_args() -> argparse.Namespace:
         help="Export backbone features without pooling/classifier head.",
     )
     parser.add_argument(
+        "--dynamic-batch",
+        action="store_true",
+        help="Export dynamic batch axis (dim 0 named 'batch') for TensorRT optimization profiles.",
+    )
+    parser.add_argument(
         "--skip-nchw",
         action="store_true",
         help="Export only the original graph.",
@@ -268,21 +284,27 @@ def main() -> None:
     dummy = torch.randn(args.batch_size, 3, args.input_size, args.input_size, dtype=torch.float32)
 
     suffix = "feat" if args.feature_only else "cls"
-    stem = f"{args.arch}_{suffix}_b{args.batch_size}_{args.input_size}"
+    batch_tag = "dyn" if args.dynamic_batch else f"b{args.batch_size}"
+    stem = f"{args.arch}_{suffix}_{batch_tag}_{args.input_size}"
     orig_path = args.output_dir / f"{stem}_orig.onnx"
 
     summary: Dict[str, object] = {
         "arch": args.arch,
         "input_shape": list(dummy.shape),
+        "dynamic_batch": args.dynamic_batch,
         "feature_only": args.feature_only,
         "pretrained": args.pretrained,
         "opset": args.opset,
-        "original_onnx": export_onnx(orig_mod, dummy, orig_path, opset=args.opset),
+        "original_onnx": export_onnx(
+            orig_mod, dummy, orig_path, opset=args.opset, dynamic_batch=args.dynamic_batch
+        ),
     }
 
     if not args.skip_nchw:
         nchw_path = args.output_dir / f"{stem}_nchw.onnx"
-        summary["nchw_onnx"] = export_onnx(nchw_mod, dummy, nchw_path, opset=args.opset)
+        summary["nchw_onnx"] = export_onnx(
+            nchw_mod, dummy, nchw_path, opset=args.opset, dynamic_batch=args.dynamic_batch
+        )
 
         # Verify FP32 numerical equivalence before returning.
         with torch.no_grad():

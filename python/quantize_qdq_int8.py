@@ -109,9 +109,14 @@ def verify_qdq_symmetry(onnx_path: Path) -> Dict[str, object]:
                 if np.any(zp_arr != 0):
                     nonzero_zp_nodes.append(node.name or node.output[0])
 
+    in_dim0 = model.graph.input[0].type.tensor_type.shape.dim[0]
+    out_dim0 = model.graph.output[0].type.tensor_type.shape.dim[0]
     return {
         "file": onnx_path.name,
         "size_mb": round(onnx_path.stat().st_size / (1024 * 1024), 3),
+        "input_batch_dim": in_dim0.dim_param if in_dim0.dim_param else in_dim0.dim_value,
+        "output_batch_dim": out_dim0.dim_param if out_dim0.dim_param else out_dim0.dim_value,
+        "is_dynamic_batch": bool(in_dim0.dim_param),
         "total_nodes": len(model.graph.node),
         "quantize_linear_count": q_count,
         "dequantize_linear_count": dq_count,

@@ -21,6 +21,11 @@ target_include_directories(test_preprocess_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DI
 target_compile_options(test_preprocess_cpu PRIVATE ${CONVNEXT_CXX_WARNINGS})
 add_test(NAME test_preprocess_cpu COMMAND test_preprocess_cpu)
 
+add_executable(test_layernorm_cpu tests/test_layernorm_cpu.cpp)
+target_include_directories(test_layernorm_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_options(test_layernorm_cpu PRIVATE ${CONVNEXT_CXX_WARNINGS})
+add_test(NAME test_layernorm_cpu COMMAND test_layernorm_cpu)
+
 if(BUILD_CUDA_TRT)
     enable_language(CUDA)
     set(CMAKE_CUDA_STANDARD 17)
@@ -64,21 +69,44 @@ if(BUILD_CUDA_TRT)
         $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra>
     )
 
+    add_library(convnext_cuda_layernorm STATIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../cuda/src/layernorm2d_kernels.cu
+    )
+    target_include_directories(convnext_cuda_layernorm PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/../cuda/include
+    )
+    target_link_libraries(convnext_cuda_layernorm PUBLIC CUDA::cudart)
+    target_compile_options(convnext_cuda_layernorm PRIVATE
+        $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-Wall,-Wextra -Xptxas=-v>
+    )
+
     add_executable(test_cuda_preprocess tests/test_cuda_preprocess.cpp)
     target_include_directories(test_cuda_preprocess PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(test_cuda_preprocess PRIVATE convnext_cuda_preprocess)
     target_compile_options(test_cuda_preprocess PRIVATE ${CONVNEXT_CXX_WARNINGS})
     add_test(NAME test_cuda_preprocess COMMAND test_cuda_preprocess)
 
+    add_executable(test_cuda_layernorm tests/test_cuda_layernorm.cpp)
+    target_include_directories(test_cuda_layernorm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(test_cuda_layernorm PRIVATE convnext_cuda_layernorm)
+    target_compile_options(test_cuda_layernorm PRIVATE ${CONVNEXT_CXX_WARNINGS})
+    add_test(NAME test_cuda_layernorm COMMAND test_cuda_layernorm)
+
     add_executable(bench_preprocess src/bench_preprocess.cpp)
     target_include_directories(bench_preprocess PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(bench_preprocess PRIVATE convnext_cuda_preprocess)
     target_compile_options(bench_preprocess PRIVATE ${CONVNEXT_CXX_WARNINGS})
 
+    add_executable(bench_layernorm src/bench_layernorm.cpp)
+    target_include_directories(bench_layernorm PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(bench_layernorm PRIVATE convnext_cuda_layernorm)
+    target_compile_options(bench_layernorm PRIVATE ${CONVNEXT_CXX_WARNINGS})
+
     add_library(convnext_trt_engine STATIC src/trt_engine.cpp)
     target_include_directories(convnext_trt_engine PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
         ${TRT_INCLUDE_DIR}
+        ${CUDAToolkit_INCLUDE_DIRS}
     )
     target_link_libraries(convnext_trt_engine PUBLIC
         ${TRT_NVINFER_LIB}
@@ -88,10 +116,17 @@ if(BUILD_CUDA_TRT)
     target_compile_options(convnext_trt_engine PRIVATE ${CONVNEXT_CXX_WARNINGS})
 
     add_executable(bench_trt_e2e src/bench_trt_e2e.cpp)
-    target_include_directories(bench_trt_e2e PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/include
-        ${CUDAToolkit_INCLUDE_DIRS}
-    )
+    target_include_directories(bench_trt_e2e PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
     target_link_libraries(bench_trt_e2e PRIVATE convnext_trt_engine)
     target_compile_options(bench_trt_e2e PRIVATE ${CONVNEXT_CXX_WARNINGS})
+
+    add_executable(bench_batch_scaling src/bench_batch_scaling.cpp)
+    target_include_directories(bench_batch_scaling PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(bench_batch_scaling PRIVATE convnext_trt_engine)
+    target_compile_options(bench_batch_scaling PRIVATE ${CONVNEXT_CXX_WARNINGS})
+
+    add_executable(bench_e2e_pipeline src/bench_e2e_pipeline.cpp)
+    target_include_directories(bench_e2e_pipeline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+    target_link_libraries(bench_e2e_pipeline PRIVATE convnext_trt_engine convnext_cuda_preprocess)
+    target_compile_options(bench_e2e_pipeline PRIVATE ${CONVNEXT_CXX_WARNINGS})
 endif()

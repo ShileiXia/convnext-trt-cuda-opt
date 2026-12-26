@@ -101,12 +101,58 @@ bool test_resolution(int width, int height, bool swap_rb) {
             m_f16_vs_ref.max_abs_err < 1e-3);
 }
 
+bool test_resize_fused(int src_w, int src_h, int dst_w, int dst_h) {
+    const size_t src_n = static_cast<size_t>(src_w) * src_h * 3u;
+    const size_t dst_n = static_cast<size_t>(dst_w) * dst_h * 3u;
+    std::vector<uint8_t> h_src(src_n);
+    uint32_t s = 98765u;
+    for (size_t i = 0; i < src_n; ++i) {
+        s = s * 1664525u + 1013904223u;
+        h_src[i] = static_cast<uint8_t>((s >> 24) & 0xFFu);
+    }
+
+    convnext_trt::CpuPreprocessParams cpu_cfg;
+    cpu_cfg.width = dst_w;
+    cpu_cfg.height = dst_h;
+    cpu_cfg.swap_rb = true;
+    std::vector<float> ref(dst_n);
+    convnext_trt::cpu_resize_preprocess_nhwc_u8_to_nchw_fp32(h_src.data(), src_w, src_h, ref.data(), cpu_cfg);
+
+    uint8_t* d_src = nullptr;
+    float* d_dst = nullptr;
+    if (cudaMalloc(&d_src, src_n) != cudaSuccess || cudaMalloc(&d_dst, dst_n * sizeof(float)) != cudaSuccess) {
+        std::cerr << "[FAIL] cudaMalloc failed in resize test.\n";
+        return false;
+    }
+    cudaMemcpy(d_src, h_src.data(), src_n, cudaMemcpyHostToDevice);
+    const auto cfg = convnext_trt::make_imagenet_config(dst_h, dst_w, true);
+    cudaError_t err = convnext_trt::launch_fused_resize_preprocess_fp32(d_src, src_w, src_h, d_dst, cfg, nullptr);
+    cudaDeviceSynchronize();
+    if (err != cudaSuccess) {
+        cudaFree(d_dst);
+        cudaFree(d_src);
+        std::cerr << "[FAIL] resize launch failed: " << cudaGetErrorString(err) << "\n";
+        return false;
+    }
+    std::vector<float> out(dst_n);
+    cudaMemcpy(out.data(), d_dst, dst_n * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaFree(d_dst);
+    cudaFree(d_src);
+
+    const auto m = convnext_trt::compute_error_metrics(ref.data(), out.data(), dst_n);
+    std::cout << "[CASE] resize " << src_w << "x" << src_h << " -> " << dst_w << "x" << dst_h
+              << " | max_abs_err=" << m.max_abs_err << " | mean_abs_err=" << m.mean_abs_err << "\n";
+    // Bilinear coordinate rounding under FMA can shift boundary weights by ~1e-4 at 1080p scale.
+    return m.max_abs_err < 1e-3 && m.mean_abs_err < 1e-5;
+}
+
 }  // namespace
 
 int main() {
     if (!test_resolution(224, 224, true)) return 1;
     if (!test_resolution(223, 191, false)) return 1;  // Odd tail-guard check.
     if (!test_resolution(1920, 1080, true)) return 1;
+    if (!test_resize_fused(1920, 1080, 224, 224)) return 1;
     std::cout << "[PASS] test_cuda_preprocess\n";
     return 0;
 }

@@ -75,6 +75,11 @@ bool parse_args(int argc, char** argv, Options& opts) {
             return false;
         }
     }
+    if (opts.warmup < 0) opts.warmup = 0;
+    if (opts.iters < 1) {
+        std::cerr << "Invalid --iters: must be >= 1\n";
+        return 1;
+    }
     return (!opts.onnx_path.empty() || !opts.engine_path.empty());
 }
 

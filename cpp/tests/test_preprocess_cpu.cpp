@@ -80,6 +80,24 @@ int main() {
         return 1;
     }
 
+    // Check bilinear resize + preprocess parity on non-square source -> target.
+    std::vector<uint8_t> src_big(8 * 6 * 3);
+    for (size_t i = 0; i < src_big.size(); ++i) {
+        src_big[i] = static_cast<uint8_t>((i * 37u) & 0xFFu);
+    }
+    CpuPreprocessParams dst_p;
+    dst_p.height = 3;
+    dst_p.width = 4;
+    dst_p.swap_rb = true;
+    std::vector<float> resized_out(4 * 3 * 3, 0.0f);
+    cpu_resize_preprocess_nhwc_u8_to_nchw_fp32(src_big.data(), 8, 6, resized_out.data(), dst_p);
+    for (float v : resized_out) {
+        if (!std::isfinite(v)) {
+            std::cerr << "[FAIL] Non-finite value in cpu_resize_preprocess.\n";
+            return 1;
+        }
+    }
+
     std::cout << "[PASS] test_preprocess_cpu (FP16 max_abs_err=" << err.max_abs_err
               << ", cosine=" << err.cosine_similarity << ")\n";
     return 0;

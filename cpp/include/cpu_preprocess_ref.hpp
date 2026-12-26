@@ -144,6 +144,64 @@ inline void cpu_preprocess_nhwc_u8_to_nchw_fp16(
     }
 }
 
+inline void cpu_resize_preprocess_nhwc_u8_to_nchw_fp32(
+    const uint8_t* src_hwc,
+    int src_width,
+    int src_height,
+    float* dst_nchw,
+    const CpuPreprocessParams& dst_params) {
+    if (src_width == dst_params.width && src_height == dst_params.height) {
+        cpu_preprocess_nhwc_u8_to_nchw_fp32(src_hwc, dst_nchw, dst_params);
+        return;
+    }
+    const int dst_w = dst_params.width;
+    const int dst_h = dst_params.height;
+    const size_t dst_hw = static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h);
+    const float scale_x = static_cast<float>(src_width) / static_cast<float>(dst_w);
+    const float scale_y = static_cast<float>(src_height) / static_cast<float>(dst_h);
+    const int ch0 = dst_params.swap_rb ? 2 : 0;
+    const int ch2 = dst_params.swap_rb ? 0 : 2;
+    constexpr float kInv255 = 1.0f / 255.0f;
+
+    for (int dy = 0; dy < dst_h; ++dy) {
+        float sy = (static_cast<float>(dy) + 0.5f) * scale_y - 0.5f;
+        sy = std::min(std::max(sy, 0.0f), static_cast<float>(src_height - 1));
+        const int y0 = static_cast<int>(std::floor(sy));
+        const int y1 = std::min(y0 + 1, src_height - 1);
+        const float fy = sy - static_cast<float>(y0);
+
+        for (int dx = 0; dx < dst_w; ++dx) {
+            float sx = (static_cast<float>(dx) + 0.5f) * scale_x - 0.5f;
+            sx = std::min(std::max(sx, 0.0f), static_cast<float>(src_width - 1));
+            const int x0 = static_cast<int>(std::floor(sx));
+            const int x1 = std::min(x0 + 1, src_width - 1);
+            const float fx = sx - static_cast<float>(x0);
+
+            const float w00 = (1.0f - fx) * (1.0f - fy);
+            const float w10 = fx * (1.0f - fy);
+            const float w01 = (1.0f - fx) * fy;
+            const float w11 = fx * fy;
+
+            const size_t p00 = (static_cast<size_t>(y0) * static_cast<size_t>(src_width) + static_cast<size_t>(x0)) * 3u;
+            const size_t p10 = (static_cast<size_t>(y0) * static_cast<size_t>(src_width) + static_cast<size_t>(x1)) * 3u;
+            const size_t p01 = (static_cast<size_t>(y1) * static_cast<size_t>(src_width) + static_cast<size_t>(x0)) * 3u;
+            const size_t p11 = (static_cast<size_t>(y1) * static_cast<size_t>(src_width) + static_cast<size_t>(x1)) * 3u;
+
+            const float v0 = (w00 * src_hwc[p00 + ch0] + w10 * src_hwc[p10 + ch0] +
+                              w01 * src_hwc[p01 + ch0] + w11 * src_hwc[p11 + ch0]) * kInv255;
+            const float v1 = (w00 * src_hwc[p00 + 1] + w10 * src_hwc[p10 + 1] +
+                              w01 * src_hwc[p01 + 1] + w11 * src_hwc[p11 + 1]) * kInv255;
+            const float v2 = (w00 * src_hwc[p00 + ch2] + w10 * src_hwc[p10 + ch2] +
+                              w01 * src_hwc[p01 + ch2] + w11 * src_hwc[p11 + ch2]) * kInv255;
+
+            const size_t idx = static_cast<size_t>(dy) * static_cast<size_t>(dst_w) + static_cast<size_t>(dx);
+            dst_nchw[idx] = (v0 - dst_params.mean[0]) * dst_params.inv_std[0];
+            dst_nchw[dst_hw + idx] = (v1 - dst_params.mean[1]) * dst_params.inv_std[1];
+            dst_nchw[2u * dst_hw + idx] = (v2 - dst_params.mean[2]) * dst_params.inv_std[2];
+        }
+    }
+}
+
 inline ErrorMetrics compute_error_metrics(const float* ref, const float* actual, size_t count) {
     ErrorMetrics m;
     if (count == 0u) {
